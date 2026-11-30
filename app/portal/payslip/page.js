@@ -136,7 +136,8 @@ export default function MyPayslip() {
   // and correct on the Command Center side, and in the saved net_pay column used by the Pay
   // Periods list just left of this panel) never showed up in their own payslip detail. Fixed 2026-09-15.
   const serviceCharge = parseFloat(selected?.service_charge)||0
-  const grossPay = selected ? (parseFloat(selected.gross)||0)+additionalPayment+holidayPay+incentives+overtime+refund+serviceCharge : 0
+  const thirteenthMonth = parseFloat(selected?.thirteenth_month)||0
+  const grossPay = selected ? (parseFloat(selected.gross)||0)+additionalPayment+holidayPay+incentives+overtime+refund+thirteenthMonth+serviceCharge : 0
   const govDed = selected ? (parseFloat(selected.sss)||0)+(parseFloat(selected.philhealth)||0)+(parseFloat(selected.pagibig)||0)+(parseFloat(selected.tax)||0) : 0
   const late = parseFloat(selected?.late_deduction)||0
   // NET PAY itself is read straight from the saved net_pay column rather than re-derived from the
@@ -202,6 +203,7 @@ export default function MyPayslip() {
                 {incentives>0&&<Row label="Incentives" value={peso(incentives)} />}
                 {overtime>0&&<Row label="Overtime" value={peso(overtime)} />}
                 {refund>0&&<Row label="Refund" value={peso(refund)} />}
+                {thirteenthMonth>0&&<Row label="13th Month Pay" value={peso(thirteenthMonth)} />}
                 {serviceCharge>0&&<Row label="Service Charge" value={peso(serviceCharge)} />}
                 <Row label="Gross Pay" value={peso(grossPay)} bold />
 
