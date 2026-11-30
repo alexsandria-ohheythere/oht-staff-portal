@@ -119,7 +119,7 @@ export default function MyPayslip() {
     const rate=rateFor()
     // Absence is already reflected in saved gross (rate × days worked); not subtracted again.
     const run=buildPayslipRun({ saved:selected, dailyRate:rate.daily, absenceDays:0, periodLabel:selected.cutoff_label })
-    try { await generatePayslipPDF({ staff, run, periodStart:selected.cutoff_start, periodEnd:selected.cutoff_end }) }
+    try { await generatePayslipPDF({ staff, run, periodStart:selected.cutoff_start, periodEnd:selected.cutoff_end, company:selected.company }) }
     catch(e){ alert('PDF failed: '+e.message) }
   }
 
