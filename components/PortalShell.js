@@ -82,6 +82,8 @@ export default function PortalShell({ children }) {
     { type: 'section', label: 'My Documents' },
     { href: '/portal/profile',            icon: '👤', label: 'My Profile' },
     { href: '/portal/payslip',            icon: '💸', label: 'My Payslips' },
+    { href: '/portal/timesheet',          icon: '📋', label: 'My Timesheet' },
+    { href: '/portal/thirteenth',         icon: '🎁', label: 'My 13th Month' },
     { href: '/portal/contracts',          icon: '📄', label: 'My Contracts', badge: pendingContracts },
     { href: '/portal/files',              icon: '📁', label: 'My Files · 201' },
     { href: '/portal/sanctions',          icon: '⚖️', label: 'My Final Sanctions' },
