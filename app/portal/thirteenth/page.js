@@ -28,6 +28,18 @@ const LESS_COMPONENTS = [
 ]
 const DEFAULT_INCLUDE = { basic: true, additional: false, holiday: false, overtime: false, incentives: false, sc: false, late: true, undertime: true }
 
+// Only pay on/after the staff member's Starting Date counts (same rule as the Command Center).
+const countsFrom = (startDate, periodEnd) => !startDate || !periodEnd || periodEnd >= startDate
+function monthsInYear(startDate, separationDate, year) {
+  const yStart = `${year}-01-01`, yEnd = `${year}-12-31`
+  const today = new Date().toISOString().slice(0, 10)
+  const from = startDate && startDate > yStart ? startDate : yStart
+  let to = today < yEnd ? today : yEnd
+  if (separationDate && separationDate < to) to = separationDate
+  if (to < from) return 0
+  return Math.round((((new Date(to) - new Date(from)) / 86400000 + 1) / 30.4375) * 10) / 10
+}
+
 const fmtDate = iso => {
   if (!iso) return ''
   const [y, m, d] = iso.split('-').map(Number)
@@ -79,11 +91,12 @@ export default function MyThirteenthMonth() {
 
   const rows = useMemo(() => {
     const list = []
-    pastSlips.filter(p => (p.period_end || '').slice(0, 4) === year).forEach(p => list.push({
+    const start = staff?.start_date || null
+    pastSlips.filter(p => (p.period_end || '').slice(0, 4) === year && countsFrom(start, p.period_end)).forEach(p => list.push({
       id: 'p' + p.id, src: 'past', label: p.period_label || `${fmtDate(p.period_start)} – ${fmtDate(p.period_end)}`,
       start: p.period_start, row: p,
     }))
-    runs.filter(r => (r.cutoff_end || '').slice(0, 4) === year).forEach(r => list.push({
+    runs.filter(r => (r.cutoff_end || '').slice(0, 4) === year && countsFrom(start, r.cutoff_end)).forEach(r => list.push({
       id: 'r' + r.id, src: 'run', label: r.cutoff_label || `${fmtDate(r.cutoff_start)} – ${fmtDate(r.cutoff_end)}`,
       start: r.cutoff_start, row: r,
     }))
@@ -93,7 +106,7 @@ export default function MyThirteenthMonth() {
       activeLess.forEach(c => { counted -= num(x.row[c[x.src]]) })
       return { ...x, counted: r2(counted) }
     }).sort((a, b) => (a.start || '').localeCompare(b.start || ''))
-  }, [pastSlips, runs, year, include])
+  }, [pastSlips, runs, year, include, staff])
 
   const basis   = Math.max(0, r2(rows.reduce((s, x) => s + x.counted, 0)))
   const full    = r2(basis / 12)
@@ -135,6 +148,7 @@ export default function MyThirteenthMonth() {
             <div style={{ ...card, background: 'var(--matcha-pale)', border: '1px solid var(--matcha)' }}>
               <div style={{ fontWeight: 700, fontSize: 13, color: 'var(--matcha-dark)', marginBottom: 6 }}>🎁 How your 13th Month is computed</div>
               <div style={{ fontSize: 12, color: 'var(--espresso)', lineHeight: 1.6 }}>
+                {staff?.start_date && <>Counted from your starting date, <b>{fmtDate(staff.start_date)}</b> ({monthsInYear(staff.start_date, staff.separation_date, year)} month(s) of service in {year}).<br /></>}
                 ( {activeAdd.map(c => c.label).join(' + ') || '—'}{activeLess.length ? ` − ${activeLess.map(c => c.label).join(' − ')}` : ''} ) for every payslip in {year}, added up, then <b>÷ 12</b>.
                 <br />
                 <span style={{ ...mono }}>{peso(basis)} ÷ 12 = <b>{peso(full)}</b></span>
