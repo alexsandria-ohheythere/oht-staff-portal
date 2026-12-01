@@ -54,6 +54,7 @@ export default function MyThirteenthMonth() {
   const [year, setYear]         = useState(String(new Date().getFullYear()))
   const [loading, setLoading]   = useState(true)
   const [error, setError]       = useState('')
+  const [hist, setHist]         = useState([])
 
   useEffect(() => { fetchData() }, [])
 
@@ -64,11 +65,13 @@ export default function MyThirteenthMonth() {
     if (!s) { setLoading(false); return }
     setStaff(s)
     // Self-scope: only this staff member's own rows
-    const [pastRes, runRes, setRes] = await Promise.allSettled([
+    const [pastRes, runRes, setRes, histRes] = await Promise.allSettled([
       supabase.from('past_payslips').select('*').eq('staff_id', s.id).order('period_start', { ascending: true }),
       supabase.from('payroll_runs').select('*').eq('staff_id', s.id).order('cutoff_start', { ascending: true }),
       supabase.from('settings').select('value').eq('key', 'thirteenth_month_components').maybeSingle(),
+      supabase.from('staff_employment_history').select('start_date,end_date').eq('staff_id', s.id).order('start_date'),
     ])
+    if (histRes.status === 'fulfilled') setHist(histRes.value.data || [])
     if (pastRes.status === 'fulfilled') {
       if (pastRes.value.error) setError('Past payslips: ' + pastRes.value.error.message)
       setPast(pastRes.value.data || [])
@@ -89,9 +92,18 @@ export default function MyThirteenthMonth() {
     ...runs.map(r => (r.cutoff_end || '').slice(0, 4)),
   ].filter(Boolean))).sort().reverse(), [pastSlips, runs])
 
+  // Same rule as the Command Center: synced with Employment History — counts from the first
+  // position (or the profile Starting Date, whichever is earlier); ends when every row has ended.
+  const tenure = useMemo(() => {
+    const starts = [hist[0]?.start_date, staff?.start_date].filter(Boolean).sort()
+    let end = staff?.separation_date || null
+    if (hist.length) end = hist.some(h => !h.end_date) ? null : hist.map(h => h.end_date).sort().pop()
+    return { start: starts[0] || null, end }
+  }, [hist, staff])
+
   const rows = useMemo(() => {
     const list = []
-    const start = staff?.start_date || null
+    const start = tenure.start
     pastSlips.filter(p => (p.period_end || '').slice(0, 4) === year && countsFrom(start, p.period_end)).forEach(p => list.push({
       id: 'p' + p.id, src: 'past', label: p.period_label || `${fmtDate(p.period_start)} – ${fmtDate(p.period_end)}`,
       start: p.period_start, row: p,
@@ -106,7 +118,7 @@ export default function MyThirteenthMonth() {
       activeLess.forEach(c => { counted -= num(x.row[c[x.src]]) })
       return { ...x, counted: r2(counted) }
     }).sort((a, b) => (a.start || '').localeCompare(b.start || ''))
-  }, [pastSlips, runs, year, include, staff])
+  }, [pastSlips, runs, year, include, tenure])
 
   const basis   = Math.max(0, r2(rows.reduce((s, x) => s + x.counted, 0)))
   const full    = r2(basis / 12)
@@ -148,7 +160,7 @@ export default function MyThirteenthMonth() {
             <div style={{ ...card, background: 'var(--matcha-pale)', border: '1px solid var(--matcha)' }}>
               <div style={{ fontWeight: 700, fontSize: 13, color: 'var(--matcha-dark)', marginBottom: 6 }}>🎁 How your 13th Month is computed</div>
               <div style={{ fontSize: 12, color: 'var(--espresso)', lineHeight: 1.6 }}>
-                {staff?.start_date && <>Counted from your starting date, <b>{fmtDate(staff.start_date)}</b> ({monthsInYear(staff.start_date, staff.separation_date, year)} month(s) of service in {year}).<br /></>}
+                {tenure.start && <>Counted from <b>{fmtDate(tenure.start)}</b>{tenure.end ? <> to <b>{fmtDate(tenure.end)}</b></> : null}, per your employment history ({monthsInYear(tenure.start, tenure.end, year)} month(s) of service in {year}).<br /></>}
                 ( {activeAdd.map(c => c.label).join(' + ') || '—'}{activeLess.length ? ` − ${activeLess.map(c => c.label).join(' − ')}` : ''} ) for every payslip in {year}, added up, then <b>÷ 12</b>.
                 <br />
                 <span style={{ ...mono }}>{peso(basis)} ÷ 12 = <b>{peso(full)}</b></span>
