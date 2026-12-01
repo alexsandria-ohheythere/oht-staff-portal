@@ -34,8 +34,8 @@ const CUTOFF_PERIODS = [
   { id: 17, label: 'Nov 30 – Dec 14', start: '2026-11-30', end: '2026-12-14' },
   { id: 18, label: 'Dec 15 – Dec 30', start: '2026-12-15', end: '2026-12-30' },
 ]
-// Same as the Command Center: cutoffs whose timesheet was never uploaded count as a full cutoff for Full-time.
-const ASSUME_FULL_FT_CUTOFFS = { '2026-05-30': 'May 15 – 30 counted as a full cutoff (timesheet not uploaded)' }
+// Same as the Command Center: Full-time is paid FLAT — monthly salary × full-time months in the year ÷ 12
+// (a full year = one month's salary). Part-time / freelance periods use what was earned.
 
 // Must match ADD_COMPONENTS / LESS_COMPONENTS in the Command Center's components/ThirteenthMonthTab.js
 const ADD_COMPONENTS = [
@@ -79,6 +79,7 @@ export default function MyThirteenthMonth() {
   const [loading, setLoading]   = useState(true)
   const [error, setError]       = useState('')
   const [hist, setHist]         = useState([])
+  const [rateCards, setRateCards] = useState({})
 
   useEffect(() => { fetchData() }, [])
 
@@ -89,12 +90,14 @@ export default function MyThirteenthMonth() {
     if (!s) { setLoading(false); return }
     setStaff(s)
     // Self-scope: only this staff member's own rows
-    const [pastRes, runRes, setRes, histRes] = await Promise.allSettled([
+    const [pastRes, runRes, setRes, histRes, ratesRes] = await Promise.allSettled([
       supabase.from('past_payslips').select('*').eq('staff_id', s.id).order('period_start', { ascending: true }),
       supabase.from('payroll_runs').select('*').eq('staff_id', s.id).order('cutoff_start', { ascending: true }),
       supabase.from('settings').select('value').eq('key', 'thirteenth_month_components').maybeSingle(),
-      supabase.from('staff_employment_history').select('start_date,end_date,employment_type,rate').eq('staff_id', s.id).order('start_date'),
+      supabase.from('staff_employment_history').select('start_date,end_date,employment_type,role,rate').eq('staff_id', s.id).order('start_date'),
+      supabase.from('settings').select('value').eq('key', 'payroll_rates').maybeSingle(),
     ])
+    if (ratesRes.status === 'fulfilled' && ratesRes.value.data?.value) { try { setRateCards(JSON.parse(ratesRes.value.data.value) || {}) } catch (e) {} }
     if (histRes.status === 'fulfilled') setHist(histRes.value.data || [])
     if (pastRes.status === 'fulfilled') {
       if (pastRes.value.error) setError('Past payslips: ' + pastRes.value.error.message)
@@ -128,7 +131,14 @@ export default function MyThirteenthMonth() {
   // Employment type / monthly salary on a date — Employment History first, else the profile
   const histAt = d => hist.filter(h => (h.start_date || '') <= d && (!h.end_date || h.end_date >= d)).sort((a, b) => b.start_date.localeCompare(a.start_date))[0]
   const typeAt = d => histAt(d)?.employment_type || staff?.employment_type || 'Full-time'
-  const monthlyAt = d => { const h = histAt(d); if (h) return h.employment_type === 'Full-time' ? (num(h.rate) || num(staff?.monthly_pay)) : 0; return (staff?.employment_type || 'Full-time') === 'Full-time' ? num(staff?.monthly_pay) : 0 }
+  const monthlyAt = d => {
+    const h = histAt(d)
+    if ((h ? h.employment_type : (staff?.employment_type || 'Full-time')) !== 'Full-time') return 0
+    if (h && num(h.rate) > 0) return num(h.rate)
+    if (num(staff?.monthly_pay) > 0) return num(staff.monthly_pay)
+    const e = rateCards?.['Full-time']?.[h?.role || staff?.role]
+    return num(e?.amount ?? e?.monthly) || (num(e?.daily) * 20)
+  }
 
   const rows = useMemo(() => {
     const list = []
@@ -141,29 +151,35 @@ export default function MyThirteenthMonth() {
       id: 'r' + r.id, src: 'run', label: r.cutoff_label || `${fmtDate(r.cutoff_start)} – ${fmtDate(r.cutoff_end)}`,
       start: r.cutoff_start, row: r,
     }))
-    const actual = list.map(x => {
+    const actual = list.filter(x => typeAt(x.src === 'run' ? x.row.cutoff_end : x.row.period_end) !== 'Full-time').map(x => {
       let counted = 0
       activeAdd.forEach(c => { counted += num(x.row[c[x.src]]) })
       activeLess.forEach(c => { counted -= num(x.row[c[x.src]]) })
-      let note = ''
-      if (x.src === 'run' && ASSUME_FULL_FT_CUTOFFS[x.row.cutoff_end] && typeAt(x.row.cutoff_end) === 'Full-time') {
-        const fullAmt = monthlyAt(x.row.cutoff_end) / 2
-        if (fullAmt > counted) { counted = fullAmt; note = ASSUME_FULL_FT_CUTOFFS[x.row.cutoff_end] }
-      }
-      return { ...x, counted: r2(counted), note }
+      return { ...x, counted: r2(counted), note: '' }
     }).sort((a, b) => (a.start || '').localeCompare(b.start || ''))
-    // Project the rest of the year (active staff, current year) so the 13th Month covers all of it
+    // Part-time / freelance: project the rest of the year (active staff, current year) at the average of the last 4 cutoffs
     const isActive = (staff?.status || 'active').toLowerCase() !== 'former'
     const lastEnd = runs.reduce((m, r) => (r.cutoff_end > m ? r.cutoff_end : m), '')
     const recent = actual.filter(x => x.src === 'run').slice(-4).map(x => x.counted)
     const proj = (!isActive || !lastEnd || year !== String(new Date().getFullYear())) ? [] : CUTOFF_PERIODS
-      .filter(c => c.end.slice(0, 4) === year && c.end > lastEnd && countsFrom(tenure.start, c.end))
-      .map(c => {
-        const amt = typeAt(c.start) === 'Full-time' ? monthlyAt(c.start) / 2 : (recent.length ? recent.reduce((a, b) => a + b, 0) / recent.length : 0)
-        return { id: 'x' + c.id, src: 'proj', label: c.label, start: c.start, row: {}, counted: r2(amt), note: '' }
-      }).filter(x => x.counted > 0)
-    return [...actual, ...proj]
-  }, [pastSlips, runs, year, include, tenure, hist])
+      .filter(c => c.end.slice(0, 4) === year && c.end > lastEnd && countsFrom(tenure.start, c.end) && typeAt(c.start) !== 'Full-time')
+      .map(c => ({ id: 'x' + c.id, src: 'proj', label: c.label, start: c.start, row: {}, counted: r2(recent.length ? recent.reduce((a, b) => a + b, 0) / recent.length : 0), note: '' }))
+      .filter(x => x.counted > 0)
+    // Full-time: flat — monthly salary × 12 ÷ days-in-year for every full-time day of the year (within tenure)
+    const yStart = `${year}-01-01`, yEnd = `${year}-12-31`
+    const from = tenure.start && tenure.start > yStart ? tenure.start : yStart
+    const to = tenure.end && tenure.end < yEnd ? tenure.end : yEnd
+    const daysInYear = (Date.UTC(+year + 1, 0, 1) - Date.UTC(+year, 0, 1)) / 86400000
+    let ftDays = 0, ftBasis = 0, ftMonthly = 0, ftFrom = ''
+    for (let d = new Date(from + 'T00:00:00Z'); from <= to && d.toISOString().slice(0, 10) <= to; d.setUTCDate(d.getUTCDate() + 1)) {
+      const iso = d.toISOString().slice(0, 10)
+      if (typeAt(iso) !== 'Full-time') continue
+      const mo = monthlyAt(iso)
+      ftDays++; ftBasis += mo * 12 / daysInYear; ftMonthly = mo; if (!ftFrom) ftFrom = iso
+    }
+    const ft = ftDays ? [{ id: 'ft', src: 'ft', label: `Full-time salary (${fmtDate(ftFrom)} – ${fmtDate(to)})`, start: ftFrom, row: {}, counted: r2(ftBasis), note: `${peso(ftMonthly)} × ${Math.round(ftDays / daysInYear * 12 * 100) / 100} month(s) — flat` }] : []
+    return [...actual, ...proj, ...ft]
+  }, [pastSlips, runs, year, include, tenure, hist, rateCards, staff])
 
   const basis   = Math.max(0, r2(rows.reduce((s, x) => s + x.counted, 0)))
   const full    = r2(basis / 12)
@@ -195,7 +211,7 @@ export default function MyThirteenthMonth() {
 
             {/* Summary */}
             <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit,minmax(160px,1fr))', gap: 12, marginBottom: 16 }}>
-              <Stat label={`Total counted (${year})`} value={peso(basis)} sub={`${rows.filter(x => x.src !== 'proj').length} payslip(s)${rows.some(x => x.src === 'proj') ? ` + ${rows.filter(x => x.src === 'proj').length} projected` : ''}`} />
+              <Stat label={`Total counted (${year})`} value={peso(basis)} sub={`${rows.filter(x => x.src !== 'proj' && x.src !== 'ft').length} payslip(s)${rows.some(x => x.src === 'proj') ? ` + ${rows.filter(x => x.src === 'proj').length} projected` : ''}`} />
               <Stat label="13th Month (÷ 12)" value={peso(full)} sub={isCurrentYear ? 'so far this year' : 'for the year'} />
               <Stat label="Already paid" value={paid ? peso(paid) : '—'} sub={paidOn.length ? paidOn.map(r => r.cutoff_label).join(', ') : 'not yet released'} />
               <Stat label="Remaining" value={peso(balance)} highlight />
@@ -206,8 +222,7 @@ export default function MyThirteenthMonth() {
               <div style={{ fontWeight: 700, fontSize: 13, color: 'var(--matcha-dark)', marginBottom: 6 }}>🎁 How your 13th Month is computed</div>
               <div style={{ fontSize: 12, color: 'var(--espresso)', lineHeight: 1.6 }}>
                 {tenure.start && <>Counted from <b>{fmtDate(tenure.start)}</b>{tenure.end ? <> to <b>{fmtDate(tenure.end)}</b></> : null}, per your employment history ({monthsInYear(tenure.start, tenure.end, year)} month(s) of service in {year}).<br /></>}
-                Per the company memo: <b>{typeAt(new Date().toISOString().slice(0, 10)) === 'Full-time' ? 'total basic salary earned' : typeAt(new Date().toISOString().slice(0, 10)) === 'Freelancer' ? 'approved service hours × agreed rate (company-granted benefit)' : 'compensable hours × basic hourly rate'}</b> for {year}, ÷ 12.
-                Counted per payslip: ( {activeAdd.map(c => c.label).join(' + ') || '—'}{activeLess.length ? ` − ${activeLess.map(c => c.label).join(' − ')}` : ''} ). The rest of the year is projected until those payrolls are saved.
+                Full-time months count as your <b>monthly salary × months</b> (a full year = one month's salary). Part-time / freelance cutoffs count what you earned: ( {activeAdd.map(c => c.label).join(' + ') || '—'}{activeLess.length ? ` − ${activeLess.map(c => c.label).join(' − ')}` : ''} ), with the rest of the year projected until those payrolls are saved. Total ÷ 12.
                 <br />
                 <span style={{ ...mono }}>{peso(basis)} ÷ 12 = <b>{peso(full)}</b></span>
                 {paid > 0 && <span style={{ ...mono }}> &nbsp;·&nbsp; {peso(full)} − {peso(paid)} paid = <b>{peso(balance)}</b></span>}
@@ -236,16 +251,16 @@ export default function MyThirteenthMonth() {
                         <tr key={x.id}>
                           <td style={{ ...td, textAlign: 'left', fontFamily: "'DM Sans',sans-serif" }}>
                             <div style={{ fontWeight: 600 }}>{x.label}</div>
-                            <div style={{ fontSize: 9, color: x.src === 'proj' ? '#a06000' : 'var(--text-muted)' }}>{x.src === 'past' ? 'Past payslip' : x.src === 'proj' ? 'Projected — not yet paid' : 'Payroll'}{x.note ? ` · ${x.note}` : ''}</div>
+                            <div style={{ fontSize: 9, color: x.src === 'proj' ? '#a06000' : 'var(--text-muted)' }}>{x.src === 'past' ? 'Past payslip' : x.src === 'proj' ? 'Projected — not yet paid' : x.src === 'ft' ? 'Full-time (flat)' : 'Payroll'}{x.note ? ` · ${x.note}` : ''}</div>
                           </td>
-                          {activeAdd.map(c => <td key={c.key} style={td}>{x.src === 'proj' ? '—' : peso(x.row[c[x.src]])}</td>)}
+                          {activeAdd.map(c => <td key={c.key} style={td}>{(x.src === 'proj' || x.src === 'ft') ? '—' : peso(x.row[c[x.src]])}</td>)}
                           {activeLess.map(c => <td key={c.key} style={{ ...td, color: num(x.row[c[x.src]]) ? '#c0392b' : 'var(--text-muted)' }}>{num(x.row[c[x.src]]) ? '−' + peso(x.row[c[x.src]]) : '—'}</td>)}
                           <td style={{ ...td, fontWeight: 700, color: 'var(--matcha-dark)' }}>{peso(x.counted)}</td>
                         </tr>
                       ))}
                       <tr style={{ background: 'var(--surface)' }}>
                         <td style={{ ...td, textAlign: 'left', fontWeight: 700, fontFamily: "'DM Sans',sans-serif" }}>TOTAL</td>
-                        {activeAdd.map(c => <td key={c.key} style={{ ...td, fontWeight: 700 }}>{peso(rows.reduce((s, x) => s + (x.src === 'proj' ? 0 : num(x.row[c[x.src]])), 0))}</td>)}
+                        {activeAdd.map(c => <td key={c.key} style={{ ...td, fontWeight: 700 }}>{peso(rows.reduce((s, x) => s + ((x.src === 'proj' || x.src === 'ft') ? 0 : num(x.row[c[x.src]])), 0))}</td>)}
                         {activeLess.map(c => <td key={c.key} style={{ ...td, fontWeight: 700, color: '#c0392b' }}>−{peso(rows.reduce((s, x) => s + num(x.row[c[x.src]]), 0))}</td>)}
                         <td style={{ ...td, fontWeight: 700, color: 'var(--matcha-dark)' }}>{peso(basis)}</td>
                       </tr>
