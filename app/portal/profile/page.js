@@ -4,6 +4,7 @@ export const dynamic = 'force-dynamic'
 import { useState, useEffect } from 'react'
 import PortalShell from '../../../components/PortalShell'
 import { createClient } from '../../../lib/supabase'
+import { MyAttendance, MyEmploymentHistory } from '../../../components/ProfileOverviewExtras'
 
 function getDailyRate(employment_type, role, overrideRates) {
   const source = overrideRates || {}
@@ -88,7 +89,9 @@ export default function MyProfilePage() {
 
   const isPartTimeOrFreelance = staff.employment_type === 'Part-time' || staff.employment_type === 'Freelancer'
   const computedDailyRate = getDailyRate(staff.employment_type, staff.role, rateOverrides)
-  const computedMonthlyRate = rateOverrides?.[staff.employment_type]?.[staff.role]?.amount || staff.monthly_pay || 0
+  // Same order as the Command Center profile: personal monthly pay first, then the Settings rate card
+  const computedMonthlyRate = staff.monthly_pay || (rateOverrides?.[staff.employment_type]?.[staff.role]?.type === 'monthly' ? rateOverrides[staff.employment_type][staff.role].amount : 0) || 0
+  const pendingContracts = contracts.filter(c => c.status === 'pending_signature' || c.status === 'pending').length
   const latestPayslip = payroll[0]
 
   return (
@@ -124,7 +127,7 @@ export default function MyProfilePage() {
         <div style={{ display: 'grid', gridTemplateColumns: 'repeat(2, 1fr)', gap: 10, marginBottom: 16 }}>
           {[
             { label: 'Latest Net Pay', value: latestPayslip ? `₱ ${Math.round(latestPayslip.net_pay).toLocaleString('en-PH')}` : '—', color: '#4a7a1e', bg: '#eef7e4' },
-            { label: 'Pending Contracts', value: contracts.filter(c => c.status === 'pending').length, color: contracts.filter(c => c.status === 'pending').length > 0 ? '#c0392b' : '#7a6a50', bg: contracts.filter(c => c.status === 'pending').length > 0 ? '#fdeaea' : '#f0ede8' },
+            { label: 'Pending Contracts', value: pendingContracts, color: pendingContracts > 0 ? '#c0392b' : '#7a6a50', bg: pendingContracts > 0 ? '#fdeaea' : '#f0ede8' },
           ].map(k => (
             <div key={k.label} style={{ background: k.bg, border: `1px solid ${k.color}33`, borderRadius: 12, padding: '14px 16px' }}>
               <div style={{ fontSize: 9, fontWeight: 700, letterSpacing: 1.5, textTransform: 'uppercase', color: '#7a6a50', marginBottom: 4 }}>{k.label}</div>
@@ -156,6 +159,8 @@ export default function MyProfilePage() {
               <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 4 }}>
                 <Field label="Role" value={staff.role} />
                 <Field label="Employment Type" value={staff.employment_type} />
+                <Field label="Company" value={staff.company} />
+                <Field label="Starting Date" value={staff.start_date ? new Date(staff.start_date + 'T00:00:00').toLocaleDateString('en-PH', { month: 'long', day: 'numeric', year: 'numeric' }) : null} />
                 <Field label="Status" value={staff.status || 'active'} />
                 <Field label="Min Shifts / Week" value={staff.min_shifts_per_week > 0 ? `${staff.min_shifts_per_week} shifts` : null} />
               </div>
@@ -171,6 +176,21 @@ export default function MyProfilePage() {
               )}
               <Field label="Service Charge Eligible" value={staff.service_charge_eligible ? 'Yes' : 'No'} />
             </div>
+
+            {/* Government IDs (read-only — ask HR to correct) */}
+            <div style={{ background: 'white', border: '1px solid #e8e0d5', borderRadius: 14, padding: '16px 18px', marginBottom: 12 }}>
+              <div style={{ fontSize: 10, fontWeight: 700, letterSpacing: 1.5, textTransform: 'uppercase', color: '#7a6a50', marginBottom: 14, paddingBottom: 8, borderBottom: '1px solid #f0ede8' }}>Government IDs</div>
+              <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 4 }}>
+                <Field label="SSS" value={staff.sss} />
+                <Field label="PhilHealth" value={staff.philhealth} />
+                <Field label="Pag-IBIG" value={staff.pagibig} />
+                <Field label="TIN" value={staff.tin} />
+              </div>
+              <div style={{ fontSize: 10, color: '#7a6a50' }}>Something wrong? Message HR to update it.</div>
+            </div>
+
+            <MyAttendance staff={staff} />
+            <MyEmploymentHistory staff={staff} />
 
             {/* Contact */}
             <div style={{ background: 'white', border: '1px solid #e8e0d5', borderRadius: 14, padding: '16px 18px' }}>
