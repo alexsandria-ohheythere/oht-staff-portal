@@ -235,8 +235,8 @@ export default function MyPayslip() {
                 )}
 
                 {/* Service charge */}
-                <div style={{marginTop:12,background:selected.service_charge_eligible?'var(--matcha-pale)':'#fdeaea',borderRadius:9,padding:'10px 14px',fontSize:12,fontWeight:600,color:selected.service_charge_eligible?'var(--matcha-dark)':'#c0392b',textAlign:'center'}}>
-                  {selected.service_charge_eligible?'✅ Eligible for Service Charge this period':'❌ Not eligible for Service Charge'}
+                <div style={{marginTop:12,background:serviceCharge>0?'var(--matcha-pale)':'#f3f0ea',borderRadius:9,padding:'10px 14px',fontSize:12,fontWeight:600,color:serviceCharge>0?'var(--matcha-dark)':'#7a6a50',textAlign:'center'}}>
+                  {serviceCharge>0 ? `✅ Service Charge included on this payslip: ${peso(serviceCharge)}` : 'No Service Charge on this payslip'}{/* based on the amount actually paid here — the old per-cutoff "eligible" flag ignored the monthly rules (all lates that month, absences, overrides) */}
                 </div>
               </div>
             )}
