@@ -167,16 +167,17 @@ export default function PortalShell({ children }) {
         .ps-mobile-topbar   { display: none; }
         .ps-bottom-nav      { display: none; }
         .ps-content         { padding-bottom: 0; }
+        .ps-root            { height: 100vh; height: 100dvh; } /* dvh = the visible height, so the browser bar no longer covers the end of the page */
         @media (max-width: 768px) {
           .ps-desktop-sidebar { display: none; }
           .ps-desktop-topbar  { display: none; }
           .ps-mobile-topbar   { display: flex; }
           .ps-bottom-nav      { display: flex; }
-          .ps-content         { padding-bottom: 64px; }
+          .ps-content         { padding-bottom: calc(64px + env(safe-area-inset-bottom)); }
         }
       `}</style>
 
-      <div style={{ display:'flex', height:'100vh', overflow:'hidden', fontFamily:"'DM Sans',sans-serif" }}>
+      <div className="ps-root" style={{ display:'flex', overflow:'hidden', fontFamily:"'DM Sans',sans-serif" }}>
 
         {/* Desktop sidebar */}
         <div className="ps-desktop-sidebar" style={{ width:220, flexShrink:0, flexDirection:'column' }}>
