@@ -78,6 +78,7 @@ export default function PortalShell({ children }) {
     { href: '/portal/leave',              icon: '📤', label: 'Request Leave' },
     { href: '/portal/overtime',           icon: '⏰', label: 'Request Overtime' },
     { href: '/portal/adjustments',        icon: '🕒', label: 'Timesheet Adjustment' },
+    { href: '/portal/ceremony',           icon: '🍵', label: 'Ceremony Sales' },
 
     { type: 'section', label: 'My Documents' },
     { href: '/portal/profile',            icon: '👤', label: 'My Profile' },
