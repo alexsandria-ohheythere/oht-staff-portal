@@ -131,6 +131,8 @@ export default function MyPayslip() {
   const undertime = parseFloat(selected?.undertime)||0
   const additionalPayment = parseFloat(selected?.additional_payment)||0
   const holidayPay = parseFloat(selected?.holiday_pay)||0
+  const leavePay = parseFloat(selected?.leave_pay)||0   // approved VL / EL / SL, one day's pay each
+  const leaveDays = (Array.isArray(selected?.leave_details)?selected.leave_details:[]).map(d=>`${d.type} ${new Date(d.date+'T00:00:00').toLocaleDateString('en-PH',{month:'short',day:'numeric'})}`).join(', ')
   const allowance = parseFloat(selected?.allowance)||0
   // Service Charge was missing here entirely — this page recomputed Gross/Net Pay itself instead
   // of including payroll_runs.service_charge, so a staff member's Service Charge amount (visible
@@ -138,7 +140,7 @@ export default function MyPayslip() {
   // Periods list just left of this panel) never showed up in their own payslip detail. Fixed 2026-09-15.
   const serviceCharge = parseFloat(selected?.service_charge)||0
   const thirteenthMonth = parseFloat(selected?.thirteenth_month)||0
-  const grossPay = selected ? (parseFloat(selected.gross)||0)+additionalPayment+holidayPay+allowance+incentives+overtime+refund+thirteenthMonth+serviceCharge : 0
+  const grossPay = selected ? (parseFloat(selected.gross)||0)+additionalPayment+holidayPay+leavePay+allowance+incentives+overtime+refund+thirteenthMonth+serviceCharge : 0
   const govDed = selected ? (parseFloat(selected.sss)||0)+(parseFloat(selected.philhealth)||0)+(parseFloat(selected.pagibig)||0)+(parseFloat(selected.tax)||0) : 0
   const late = parseFloat(selected?.late_deduction)||0
   // NET PAY itself is read straight from the saved net_pay column rather than re-derived from the
@@ -201,6 +203,7 @@ export default function MyPayslip() {
                 <Row label="Basic" value={peso(selected.gross)} />
                 {additionalPayment>0&&<Row label="Additional Payment (Extra Shifts)" value={peso(additionalPayment)} />}
                 {holidayPay>0&&<Row label="Holiday Pay" value={peso(holidayPay)} />}
+                {leavePay>0&&<Row label={`Paid Leave${leaveDays?` (${leaveDays})`:''}`} value={peso(leavePay)} />}
                 {allowance>0&&<Row label="Allowance" value={peso(allowance)} />}
                 {incentives>0&&<Row label="Incentives" value={peso(incentives)} />}
                 {overtime>0&&<Row label="Overtime" value={peso(overtime)} />}
