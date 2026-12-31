@@ -3,6 +3,7 @@ export const dynamic = 'force-dynamic'
 import { useState, useEffect, useMemo } from 'react'
 import PortalShell from '../../../components/PortalShell'
 import { createClient } from '../../../lib/supabase'
+import { CUTOFFS_2027 } from '../../../lib/cutoffs2027'
 
 // My 13th Month — staff's own copy of the Command Center's 13th Month calculator
 // (Payroll → 🎁 13th Month). Same math: adds up this year's past payslips + payroll saved in
@@ -33,6 +34,7 @@ const CUTOFF_PERIODS = [
   { id: 16, label: 'Nov 15 – Nov 29', start: '2026-11-15', end: '2026-11-29' },
   { id: 17, label: 'Nov 30 – Dec 14', start: '2026-11-30', end: '2026-12-14' },
   { id: 18, label: 'Dec 15 – Dec 30', start: '2026-12-15', end: '2026-12-30' },
+  ...CUTOFFS_2027,
 ]
 // Same as the Command Center: Full-time is paid FLAT — monthly salary × full-time months in the year ÷ 12
 // (a full year = one month's salary). Part-time / freelance periods use what was earned.
