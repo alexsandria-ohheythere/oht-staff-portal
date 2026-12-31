@@ -5,6 +5,7 @@ import { useState, useEffect } from 'react'
 import PortalShell from '../../../components/PortalShell'
 import { createClient } from '../../../lib/supabase'
 import { MyAttendance, MyEmploymentHistory } from '../../../components/ProfileOverviewExtras'
+import MyLeaveHistory from '../../../components/MyLeaveHistory'
 
 function getDailyRate(employment_type, role, overrideRates) {
   const source = overrideRates || {}
@@ -190,6 +191,7 @@ export default function MyProfilePage() {
             </div>
 
             <MyAttendance staff={staff} />
+            <MyLeaveHistory staff={staff} />
             <MyEmploymentHistory staff={staff} />
 
             {/* Contact */}
