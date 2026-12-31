@@ -11,6 +11,7 @@ const LEAVE_TYPES = [
   { id:'unavailable',     label:'Unavailable',             icon:'🚫', color:'#7a6a50', bg:'#f0ede8' },
   { id:'vacation_paid',   label:'Vacation Leave (Paid)',   icon:'🌴', color:'#4a7a1e', bg:'#eef7e4' },
   { id:'vacation_unpaid', label:'Vacation Leave (Unpaid)', icon:'🌴', color:'#2d5a8a', bg:'#e8f0fb' },
+  { id:'emergency_paid',  label:'Emergency Leave (Paid)',  icon:'🚨', color:'#c0392b', bg:'#fdeaea' },
   { id:'sick_paid',       label:'Sick Leave (Paid)',       icon:'🤒', color:'#a06000', bg:'#fef3e2' },
   { id:'sick_unpaid',     label:'Sick Leave (Unpaid)',     icon:'🤒', color:'#8e44ad', bg:'#f5eeff' },
 ]
