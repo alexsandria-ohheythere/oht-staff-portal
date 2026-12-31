@@ -1,9 +1,10 @@
 'use client'
 export const dynamic = 'force-dynamic'
-import { useState, useEffect } from 'react'
+import { useState, useEffect, useMemo } from 'react'
 import PortalShell from '../../../components/PortalShell'
 import { createClient } from '../../../lib/supabase'
 import { generatePayslipPDF, buildPayslipRun } from '../../../lib/payslipPdf'
+import { buildBreakdown, peso, fmtDay, fmtWeekday } from '../../../lib/payslipBreakdown'
 
 // ── Inlined rate logic (mirrors Command Center lib/payroll.js) so the portal
 //    has no cross-file dependency on lib/payroll. Reads Settings overrides too.
@@ -45,12 +46,11 @@ function getDailyRate(employment_type, role, overrideRates=null){
   return 0
 }
 
-const peso = n => '₱'+(parseFloat(n)||0).toLocaleString('en-PH',{minimumFractionDigits:2,maximumFractionDigits:2})
-
 export default function MyPayslip() {
   const [staff, setStaff]       = useState(null)
   const [payRuns, setPayRuns]   = useState([])
   const [selected, setSelected] = useState(null)
+  const [extras, setExtras]     = useState({ sheets:[], history:[], adjustments:[], overtime:[], holidays:[] })
   const [schedules, setSchedules] = useState([])
   const [leaves, setLeaves]     = useState([])
   const [dayOffs, setDayOffs]   = useState([])
@@ -69,15 +69,21 @@ export default function MyPayslip() {
     const {data:runs}=await supabase.from('payroll_runs').select('*').eq('staff_id',s.id).order('cutoff_start',{ascending:false})
     setPayRuns(runs||[])
     if(runs&&runs.length>0) setSelected(runs[0])
-    // Attendance refs (own rows only). Degrades gracefully if RLS blocks.
-    try {
-      const {data:sch}=await supabase.from('schedules').select('staff_id,shift_date,published').eq('staff_id',s.id).eq('published',true)
-      setSchedules(sch||[])
-      const {data:lv}=await supabase.from('leave_requests').select('staff_id,date_from,date_to').eq('staff_id',s.id).eq('status','approved')
-      setLeaves(lv||[])
-      const {data:doff}=await supabase.from('day_offs').select('staff_id,date_from,date_to').eq('staff_id',s.id)
-      setDayOffs(doff||[])
-    } catch(e) {}
+    // Everything behind the breakdown (own rows only). Each one is optional: if a read fails the
+    // payslip still shows, just without that detail.
+    const res=await Promise.allSettled([
+      supabase.from('schedules').select('staff_id,shift_date,shift_type,published').eq('staff_id',s.id).eq('published',true),
+      supabase.from('leave_requests').select('staff_id,date_from,date_to').eq('staff_id',s.id).eq('status','approved'),
+      supabase.from('day_offs').select('staff_id,date_from,date_to').eq('staff_id',s.id),
+      supabase.rpc('my_timesheets'),
+      supabase.from('staff_employment_history').select('start_date,end_date,employment_type,role,rate').eq('staff_id',s.id),
+      supabase.from('timesheet_adjustments').select('*').eq('staff_id',s.id).eq('status','approved'),
+      supabase.from('overtime_requests').select('*').eq('staff_id',s.id).eq('status','approved'),
+      supabase.from('holidays').select('date,name,type'),
+    ])
+    const [sch,lv,doff,sheets,history,adjustments,overtime,holidays]=res.map(r=>r.status==='fulfilled'&&!r.value?.error?(r.value.data||[]):[])
+    setSchedules(sch); setLeaves(lv); setDayOffs(doff)
+    setExtras({ sheets, history, adjustments, overtime, holidays })
     // Rate overrides from Settings (same source the Command Center uses)
     try {
       const {data:rt}=await supabase.from('settings').select('value').eq('key','payroll_rates').single()
@@ -86,160 +92,143 @@ export default function MyPayslip() {
     setLoading(false)
   }
 
-  // Absence (no-show days) for a given cutoff window, using published schedule vs worked days.
-  // Staff Portal has no raw timesheet; we approximate worked days from days_worked is NOT date-specific,
-  // so we count scheduled days in window minus days_worked, then subtract excused.
-  function absenceDaysFor(run) {
-    if(!run.cutoff_start||!run.cutoff_end) return 0
-    const inWindow = d => d>=run.cutoff_start && d<=run.cutoff_end
-    const scheduled = schedules.filter(s=>inWindow(s.shift_date)).map(s=>s.shift_date)
-    const distinct = [...new Set(scheduled)]
-    if(distinct.length===0) return 0
-    const excused = distinct.filter(d =>
-      leaves.some(l=>d>=l.date_from&&d<=l.date_to) || dayOffs.some(o=>d>=o.date_from&&d<=o.date_to)
-    ).length
-    const expected = distinct.length - excused
-    const missed = Math.max(0, expected - (run.days_worked||0))
-    return missed
-  }
-
-  function rateFor() {
-    if(!staff) return {daily:0,hourly:0}
-    const isFT=(staff.employment_type||'Full-time')==='Full-time'
-    const reqd = parseInt(selected?.required_days)||0
-    const monthly = staff.monthly_pay || getBaseRate(staff.employment_type||'Full-time', staff.role, rateOverrides)?.monthly || 0
-    let daily
-    if(isFT && reqd>0 && monthly>0) daily = Math.round((monthly/2)/reqd)
-    else daily = getDailyRate(staff.employment_type||'Full-time',staff.role,rateOverrides)
-    return {daily, hourly:Math.round(daily/8)}
-  }
+  const b = useMemo(()=>selected&&staff ? buildBreakdown({
+    run:selected, staff, history:extras.history, schedules, leaves, dayOffs,
+    sheet:extras.sheets.find(t=>String(t.cutoff_id)===String(selected.cutoff_id))||null,
+    adjustments:extras.adjustments, overtime:extras.overtime, holidays:extras.holidays,
+    fallbackDaily: staff.monthly_pay&&(staff.employment_type||'Full-time')==='Full-time' ? staff.monthly_pay/20 : getDailyRate(staff.employment_type||'Full-time',staff.role,rateOverrides),
+  }) : null, [selected,staff,extras,schedules,leaves,dayOffs,rateOverrides])
 
   async function downloadPDF() {
-    if(!selected||!staff) return
-    const rate=rateFor()
+    if(!selected||!staff||!b) return
     // Absence is already reflected in saved gross (rate × days worked); not subtracted again.
-    const run=buildPayslipRun({ saved:selected, dailyRate:rate.daily, absenceDays:0, periodLabel:selected.cutoff_label })
-    try { await generatePayslipPDF({ staff, run, periodStart:selected.cutoff_start, periodEnd:selected.cutoff_end, company:selected.company }) }
+    const run=buildPayslipRun({ saved:selected, dailyRate:b.daily, absenceDays:0, periodLabel:selected.cutoff_label })
+    try { await generatePayslipPDF({ staff:{...staff, role:b.role, employment_type:b.type}, run, periodStart:selected.cutoff_start, periodEnd:selected.cutoff_end, company:selected.company }) }
     catch(e){ alert('PDF failed: '+e.message) }
   }
 
-  const rate=rateFor()
-  const absDays = selected ? absenceDaysFor(selected) : 0
-  const incentives = parseFloat(selected?.incentives)||0
-  const overtime = parseFloat(selected?.overtime)||0
-  const refund = parseFloat(selected?.refund)||0
-  const undertime = parseFloat(selected?.undertime)||0
-  const additionalPayment = parseFloat(selected?.additional_payment)||0
-  const holidayPay = parseFloat(selected?.holiday_pay)||0
-  const leavePay = parseFloat(selected?.leave_pay)||0   // approved VL / EL / SL, one day's pay each
-  const leaveDays = (Array.isArray(selected?.leave_details)?selected.leave_details:[]).map(d=>`${d.type} ${new Date(d.date+'T00:00:00').toLocaleDateString('en-PH',{month:'short',day:'numeric'})}`).join(', ')
-  const allowance = parseFloat(selected?.allowance)||0
-  // Service Charge was missing here entirely — this page recomputed Gross/Net Pay itself instead
-  // of including payroll_runs.service_charge, so a staff member's Service Charge amount (visible
-  // and correct on the Command Center side, and in the saved net_pay column used by the Pay
-  // Periods list just left of this panel) never showed up in their own payslip detail. Fixed 2026-09-15.
-  const serviceCharge = parseFloat(selected?.service_charge)||0
-  const thirteenthMonth = parseFloat(selected?.thirteenth_month)||0
-  const grossPay = selected ? (parseFloat(selected.gross)||0)+additionalPayment+holidayPay+leavePay+allowance+incentives+overtime+refund+thirteenthMonth+serviceCharge : 0
-  const govDed = selected ? (parseFloat(selected.sss)||0)+(parseFloat(selected.philhealth)||0)+(parseFloat(selected.pagibig)||0)+(parseFloat(selected.tax)||0) : 0
-  const late = parseFloat(selected?.late_deduction)||0
-  // NET PAY itself is read straight from the saved net_pay column rather than re-derived from the
-  // breakdown above — the Command Center now keeps net_pay canonical across every save/adjustment
-  // path (Save Payroll, refund/overtime approval, Service Charge save), and the Pay Periods list
-  // to the left already trusts that same column. Recomputing it independently here is exactly how
-  // Service Charge silently went missing from this page before, and is one omission away from
-  // happening again with the next new earnings type — trusting the column closes that off for good.
-  const netPay = Math.max(0, parseFloat(selected?.net_pay)||0)
+  const idx = payRuns.findIndex(r=>r.id===selected?.id)   // newest first
+  const latest = idx===0
 
   return (
     <PortalShell>
-      <div style={{background:'var(--white)',borderBottom:'1px solid var(--border)',padding:'0 24px',height:56,display:'flex',alignItems:'center',flexShrink:0}}>
-        <div style={{fontFamily:"'Montserrat',sans-serif",fontSize:17,fontWeight:700}}>My Payslip</div>
-      </div>
-      <div style={{flex:1,overflowY:'auto',padding:'22px 24px'}}>
-        {loading?<div style={{textAlign:'center',padding:'40px',color:'var(--text-muted)'}}>Loading…</div>:payRuns.length===0?(
-          <div style={{textAlign:'center',padding:'60px',background:'var(--white)',border:'1px solid var(--border)',borderRadius:13}}>
+      <style dangerouslySetInnerHTML={{__html:CSS}} />
+      <div className="pay-head">My Payslip</div>
+      <div className="pay-scroll">
+        {loading?<div style={{textAlign:'center',padding:40,color:'var(--text-muted)'}}>Loading…</div>:payRuns.length===0?(
+          <div className="pay-card" style={{textAlign:'center',padding:'60px 20px'}}>
             <div style={{fontSize:40,marginBottom:12}}>💸</div>
-            <div style={{fontFamily:"'Montserrat',sans-serif",fontSize:15,fontWeight:700,marginBottom:6}}>No payslips yet</div>
-            <div style={{fontSize:12,color:'var(--text-muted)'}}>Your payslip will appear here after payroll is processed</div>
+            <div className="pay-title">No payslips yet</div>
+            <div className="pay-note">Your payslip will appear here after payroll is processed</div>
           </div>
         ):(
-          <div style={{display:'grid',gridTemplateColumns:'200px 1fr',gap:16}}>
-            {/* Period list */}
-            <div style={{background:'var(--white)',border:'1px solid var(--border)',borderRadius:13,overflow:'hidden',alignSelf:'start'}}>
-              <div style={{padding:'11px 14px',fontSize:9,fontWeight:700,letterSpacing:1.5,textTransform:'uppercase',color:'var(--text-muted)',borderBottom:'1px solid var(--border)'}}>Pay Periods</div>
+          <div className="pay-grid">
+            {/* Computer: pay periods on the left. Phone: the picker below instead. */}
+            <div className="pay-card pay-list">
+              <div className="pay-label" style={{padding:'12px 16px',borderBottom:'1px solid var(--border)'}}>Pay Periods</div>
               {payRuns.map(r=>(
-                <div key={r.id} onClick={()=>setSelected(r)}
-                  style={{padding:'11px 14px',cursor:'pointer',borderBottom:'1px solid var(--cream-dark)',background:selected?.id===r.id?'var(--matcha-pale)':'transparent',borderLeft:`3px solid ${selected?.id===r.id?'var(--matcha)':'transparent'}`}}>
-                  <div style={{fontSize:12,fontWeight:600,color:selected?.id===r.id?'var(--matcha-dark)':'var(--espresso)'}}>{r.cutoff_label}</div>
-                  <div style={{fontFamily:"'DM Mono',monospace",fontSize:11,color:'var(--matcha-dark)',fontWeight:700,marginTop:2}}>{peso(r.net_pay)}</div>
-                </div>
+                <button key={r.id} onClick={()=>setSelected(r)} className={'pay-list-item'+(selected?.id===r.id?' on':'')}>
+                  <span style={{display:'block',fontSize:13,fontWeight:600}}>{r.cutoff_label}</span>
+                  <span className="pay-num" style={{display:'block',fontSize:13,color:'var(--matcha-dark)',marginTop:2}}>{peso(r.net_pay)}</span>
+                </button>
               ))}
             </div>
 
-            {/* Payslip detail */}
-            {selected&&(
-              <div style={{background:'var(--white)',border:'1px solid var(--border)',borderRadius:13,padding:'24px'}}>
-                <div style={{display:'flex',justifyContent:'space-between',marginBottom:20}}>
-                  <div>
-                    <div style={{fontFamily:"'Montserrat',sans-serif",fontSize:16,fontWeight:700}}>Payslip</div>
-                    <div style={{fontSize:11,color:'var(--text-muted)',marginTop:2}}>{selected.cutoff_label}</div>
-                  </div>
-                  <button onClick={downloadPDF} style={{background:'var(--matcha)',color:'white',border:'none',borderRadius:8,padding:'8px 14px',fontSize:12,fontWeight:700,cursor:'pointer',fontFamily:"'DM Sans',sans-serif",alignSelf:'start'}}>↓ Download PDF</button>
+            {selected&&b&&(
+              <div className="pay-main">
+                <div className="pay-picker">
+                  <button aria-label="Older payslip" disabled={idx>=payRuns.length-1} onClick={()=>setSelected(payRuns[idx+1])}>‹</button>
+                  <select aria-label="Pay period" value={selected.id} onChange={e=>setSelected(payRuns.find(r=>String(r.id)===e.target.value))}>
+                    {payRuns.map(r=><option key={r.id} value={r.id}>{r.cutoff_label}{r.cutoff_end?`, ${r.cutoff_end.slice(0,4)}`:''}</option>)}
+                  </select>
+                  <button aria-label="Newer payslip" disabled={latest} onClick={()=>setSelected(payRuns[idx-1])}>›</button>
                 </div>
 
-                {/* Employee info */}
-                <div style={{background:'var(--surface)',borderRadius:10,padding:'14px 16px',marginBottom:16,display:'grid',gridTemplateColumns:'1fr 1fr',gap:8,fontSize:12}}>
-                  <div><span style={{color:'var(--text-muted)'}}>Name: </span><strong>{staff?.first_name} {staff?.last_name}</strong></div>
-                  <div><span style={{color:'var(--text-muted)'}}>Role: </span><strong>{staff?.role}</strong></div>
-                  <div><span style={{color:'var(--text-muted)'}}>Type: </span><strong>{staff?.employment_type||'Full-time'}</strong></div>
-                  <div><span style={{color:'var(--text-muted)'}}>Days Worked: </span><strong>{selected.days_worked}</strong></div>
-                  <div><span style={{color:'var(--text-muted)'}}>Rate: </span><strong>{peso(rate.daily)}/day · {peso(rate.hourly)}/hr</strong></div>
-                  {(staff?.bank_name||staff?.bank_account_no)&&<div><span style={{color:'var(--text-muted)'}}>Deposit to: </span><strong>{staff?.bank_name||''} {staff?.bank_account_no||''}</strong></div>}
+                {/* Net pay first */}
+                <div className="pay-card pay-pad">
+                  <div className="pay-label">Net Pay</div>
+                  <div className="pay-net">{peso(b.netPay)}</div>
+                  <div className="pay-note">{selected.cutoff_label}{selected.company||staff?.company?` · ${selected.company||staff.company}`:''}</div>
+                  <div className="pay-sum">
+                    <div><span>Gross Pay</span><b className="pay-num">{peso(b.grossPay)}</b></div>
+                    <div><span>Deductions</span><b className="pay-num" style={{color:b.totalDeductions>0?'#c0392b':'inherit'}}>{b.totalDeductions>0?'−':''}{peso(b.totalDeductions)}</b></div>
+                  </div>
+                  <button className="pay-btn" onClick={downloadPDF}>↓ Download PDF</button>
                 </div>
 
                 {/* Earnings */}
-                <div style={{fontSize:9,fontWeight:700,letterSpacing:1,textTransform:'uppercase',color:'var(--text-muted)',margin:'4px 0 4px'}}>Earnings</div>
-                <Row label="Basic" value={peso(selected.gross)} />
-                {additionalPayment>0&&<Row label="Additional Payment (Extra Shifts)" value={peso(additionalPayment)} />}
-                {holidayPay>0&&<Row label="Holiday Pay" value={peso(holidayPay)} />}
-                {leavePay>0&&<Row label={`Paid Leave${leaveDays?` (${leaveDays})`:''}`} value={peso(leavePay)} />}
-                {allowance>0&&<Row label="Allowance" value={peso(allowance)} />}
-                {incentives>0&&<Row label="Incentives" value={peso(incentives)} />}
-                {overtime>0&&<Row label="Overtime" value={peso(overtime)} />}
-                {refund>0&&<Row label="Refund" value={peso(refund)} />}
-                {thirteenthMonth>0&&<Row label="13th Month Pay" value={peso(thirteenthMonth)} />}
-                {serviceCharge>0&&<Row label="Service Charge" value={peso(serviceCharge)} />}
-                <Row label="Gross Pay" value={peso(grossPay)} bold />
-
-                {/* Deductions */}
-                <div style={{fontSize:9,fontWeight:700,letterSpacing:1,textTransform:'uppercase',color:'var(--text-muted)',margin:'10px 0 4px'}}>Deductions</div>
-                {selected.sss>0&&<Row label="SSS" value={`-${peso(selected.sss)}`} red />}
-                {selected.philhealth>0&&<Row label="PhilHealth" value={`-${peso(selected.philhealth)}`} red />}
-                {selected.pagibig>0&&<Row label="Pag-IBIG (HDMF)" value={`-${peso(selected.pagibig)}`} red />}
-                {selected.tax>0&&<Row label="Withholding Tax" value={`-${peso(selected.tax)}`} red />}
-
-                {/* Attendance Deductions */}
-                <div style={{fontSize:9,fontWeight:700,letterSpacing:1,textTransform:'uppercase',color:'var(--text-muted)',margin:'10px 0 4px'}}>Attendance Deductions</div>
-                <Row label={`Late${selected.total_late_mins?` (${selected.total_late_mins} mins)`:''}`} value={`-${peso(late)}`} red />
-                {undertime>0&&<Row label="Undertime" value={`-${peso(undertime)}`} red />}
-                {absDays>0&&<Row label={`Unpaid absences (${absDays}d)`} value="not paid" />}
-
-                <div style={{borderTop:'2px solid var(--border)',marginTop:12,paddingTop:12}}>
-                  <Row label="NET PAY" value={peso(netPay)} bold big />
+                <div className="pay-card pay-pad">
+                  <div className="pay-title">Earnings</div>
+                  {b.earnings.map(e=><Row key={e.label} label={e.label} note={e.note} value={peso(e.amount)} />)}
+                  {b.paidDaysNote&&<div className="pay-info">{b.paidDaysNote}</div>}
+                  <Row label="Gross Pay" value={peso(b.grossPay)} total />
+                  {b.serviceCharge<=0&&<div className="pay-note" style={{marginTop:8}}>No Service Charge on this payslip.</div>}
                 </div>
 
-                {/* GDrive payslip link (kept) */}
-                {staff?.gdrive&&(
-                  <a href={staff.gdrive} target="_blank" rel="noreferrer"
-                    style={{display:'flex',alignItems:'center',gap:8,marginTop:16,background:'#e8f4f8',border:'1px solid #1a73e855',borderRadius:9,padding:'10px 14px',fontSize:12,color:'#1a73e8',fontWeight:600,textDecoration:'none'}}>
-                    📁 View Payslip Documents on Google Drive
-                  </a>
-                )}
+                {/* Deductions */}
+                <div className="pay-card pay-pad">
+                  <div className="pay-title">Deductions</div>
+                  <div className="pay-label" style={{marginTop:12}}>Government</div>
+                  {b.govTotal>0 ? b.gov.map(g=><Row key={g.label} label={g.label} value={g.amount>0?`−${peso(g.amount)}`:peso(0)} red={g.amount>0} />)
+                    : <div className="pay-note" style={{padding:'8px 0'}}>{b.govNote}</div>}
+                  <div className="pay-label" style={{marginTop:14}}>Attendance</div>
+                  <Row label="Late" note={b.lateNote} value={b.late>0?`−${peso(b.late)}`:peso(0)} red={b.late>0} />
+                  {b.late>0&&b.lateRows.length>0&&(
+                    <div className="pay-info">
+                      {b.lateRows.map(d=><div key={d.iso} style={{display:'flex',justifyContent:'space-between',gap:12}}><span>{fmtWeekday(d.iso)}, {fmtDay(d.iso)} · in at {d.in}</span><b>{d.late} min{d.late===1?'':'s'}</b></div>)}
+                      {b.lateMismatch&&<div style={{marginTop:6}}>Your timesheet shows {b.lateFromSheet} mins but this payslip counted {b.lateMins}. Please ask HR to check.</div>}
+                    </div>
+                  )}
+                  <Row label="Undertime" value={b.undertime>0?`−${peso(b.undertime)}`:peso(0)} red={b.undertime>0} />
+                  <Row label="Total Deductions" value={b.totalDeductions>0?`−${peso(b.totalDeductions)}`:peso(0)} total />
+                </div>
 
-                {/* Service charge */}
-                <div style={{marginTop:12,background:serviceCharge>0?'var(--matcha-pale)':'#f3f0ea',borderRadius:9,padding:'10px 14px',fontSize:12,fontWeight:600,color:serviceCharge>0?'var(--matcha-dark)':'#7a6a50',textAlign:'center'}}>
-                  {serviceCharge>0 ? `✅ Service Charge included on this payslip: ${peso(serviceCharge)}` : 'No Service Charge on this payslip'}{/* based on the amount actually paid here — the old per-cutoff "eligible" flag ignored the monthly rules (all lates that month, absences, overrides) */}
+                {/* How it adds up */}
+                <div className="pay-card pay-pad">
+                  <Row label="Gross Pay" value={peso(b.grossPay)} />
+                  <Row label="Total Deductions" value={b.totalDeductions>0?`−${peso(b.totalDeductions)}`:peso(0)} red={b.totalDeductions>0} />
+                  {b.other!==0&&<Row label="Other adjustment" note="Not itemised on this payslip. Please ask HR for details." value={`${b.other<0?'−':'+'}${peso(Math.abs(b.other))}`} red={b.other<0} />}
+                  <Row label="NET PAY" value={peso(b.netPay)} total big />
+                </div>
+
+                {/* Day by day */}
+                <div className="pay-card pay-pad">
+                  <div className="pay-title">Day by day</div>
+                  <div className="pay-note">{b.daysWorked} day{b.daysWorked===1?'':'s'} worked{b.paidHours>0?` · ${b.paidHours} paid hours`:''}{b.absentCount>0?` · ${b.absentCount} without a clock-in`:''}</div>
+                  {!b.hasSheet&&<div className="pay-info">Your daily time records aren't available for this cutoff.</div>}
+                  {b.days.map(d=>(
+                    <div key={d.iso} className="pay-day">
+                      <div className="pay-date"><b>{fmtDay(d.iso)}</b><span>{fmtWeekday(d.iso)}</span></div>
+                      {d.kind==='work' ? (
+                        <>
+                          <div style={{flex:1,minWidth:0}}>
+                            <div>{d.in} – {d.out}</div>
+                            <div className="pay-note">{[d.shift&&`${d.shift} shift`,d.holiday,d.corrected&&'corrected'].filter(Boolean).join(' · ')}</div>
+                          </div>
+                          <div style={{textAlign:'right',whiteSpace:'nowrap'}}>
+                            <div className="pay-num">{d.hours.toFixed(1)}h</div>
+                            {d.late>0&&<div className="pay-note" style={{color:'#c0392b'}}>{d.late}m late</div>}
+                          </div>
+                        </>
+                      ) : <div style={{flex:1,color:d.kind==='absent'?'#c0392b':'var(--matcha-dark)'}}>{d.label}</div>}
+                    </div>
+                  ))}
+                  <div className="pay-links">
+                    <a href="/portal/timesheet">Open My Timesheet</a>
+                    <a href="/portal/adjustments">Something wrong? Request an adjustment</a>
+                  </div>
+                </div>
+
+                {/* Employee info */}
+                <div className="pay-card pay-pad">
+                  <div className="pay-title">Details</div>
+                  <Row label="Name" value={`${staff?.first_name||''} ${staff?.last_name||''}`} text />
+                  <Row label="Position" value={b.role} text />
+                  <Row label="Employment" value={b.type} text />
+                  <Row label="Rate" value={b.isContract?`${peso(b.hourly)}/hr`:`${peso(b.daily)}/day · ${peso(b.hourly)}/hr`} text />
+                  {(selected.company||staff?.company)&&<Row label="Paid by" value={selected.company||staff.company} text />}
+                  {(staff?.bank_name||staff?.bank_account_no)&&<Row label="Deposit to" value={`${staff?.bank_name||''} ${staff?.bank_account_no||''}`} text />}
+                  {staff?.gdrive&&<div className="pay-links"><a href={staff.gdrive} target="_blank" rel="noreferrer">📁 View Payslip Documents on Google Drive</a></div>}
                 </div>
               </div>
             )}
@@ -249,11 +238,62 @@ export default function MyPayslip() {
     </PortalShell>
   )
 }
-function Row({label,value,bold,big,red}){
+
+function Row({label,note,value,total,big,red,text}){
   return(
-    <div style={{display:'flex',justifyContent:'space-between',padding:'5px 0',borderBottom:'1px solid var(--cream-dark)',fontSize:big?14:12}}>
-      <span style={{color:'var(--text-muted)',fontWeight:bold?700:400}}>{label}</span>
-      <span style={{fontWeight:bold?700:500,color:red?'#c0392b':bold?'var(--espresso)':'var(--text-primary)',fontFamily:"'DM Mono',monospace"}}>{value}</span>
+    <div className={'pay-row'+(total?' total':'')+(big?' big':'')}>
+      <div style={{minWidth:0}}>
+        <div>{label}</div>
+        {note&&<div className="pay-note" style={{whiteSpace:'pre-line'}}>{note}</div>}
+      </div>
+      <div className={text?'pay-text':'pay-num'} style={red?{color:'#c0392b'}:undefined}>{value}</div>
     </div>
   )
 }
+
+const CSS = `
+.pay-head{background:var(--white);border-bottom:1px solid var(--border);padding:0 24px;height:56px;display:flex;align-items:center;flex-shrink:0;font-family:'Montserrat',sans-serif;font-size:17px;font-weight:700}
+.pay-scroll{flex:1;overflow-y:auto;overflow-x:hidden;padding:22px 24px;-webkit-overflow-scrolling:touch}
+.pay-grid{display:grid;grid-template-columns:220px minmax(0,640px);gap:16px;align-items:start}
+.pay-main{display:flex;flex-direction:column;gap:12px;min-width:0}
+.pay-card{background:var(--white);border:1px solid var(--border);border-radius:13px}
+.pay-pad{padding:18px 20px}
+.pay-list{overflow:hidden}
+.pay-list-item{display:block;width:100%;text-align:left;padding:12px 16px;border:none;border-bottom:1px solid var(--cream-dark);background:transparent;color:var(--text-primary);cursor:pointer;font-family:inherit}
+.pay-list-item.on{background:var(--matcha-pale)}
+.pay-picker{display:none}
+.pay-title{font-family:'Montserrat',sans-serif;font-size:15px;font-weight:700}
+.pay-label{font-size:12px;font-weight:700;color:var(--text-muted)}
+.pay-note{font-size:12.5px;line-height:1.45;color:var(--text-muted)}
+.pay-num{font-family:'DM Mono',monospace;font-weight:500;white-space:nowrap}
+.pay-text{font-weight:600;text-align:right;overflow-wrap:anywhere}
+.pay-net{font-family:'Montserrat',sans-serif;font-size:36px;font-weight:700;line-height:1.2;color:var(--espresso);margin:2px 0}
+.pay-sum{display:flex;gap:10px;margin:14px 0}
+.pay-sum>div{flex:1;min-width:0;background:var(--surface);border-radius:9px;padding:10px 12px;font-size:12.5px;color:var(--text-muted)}
+.pay-sum b{display:block;font-size:15px;color:var(--text-primary);margin-top:2px}
+.pay-btn{width:100%;min-height:44px;background:var(--matcha-dark);color:white;border:none;border-radius:9px;font-size:14px;font-weight:700;cursor:pointer;font-family:inherit}
+.pay-row{display:flex;justify-content:space-between;gap:16px;padding:10px 0;border-bottom:1px solid var(--cream-dark);font-size:14px;line-height:1.4}
+.pay-row:last-child{border-bottom:none;padding-bottom:0}
+.pay-row.total{font-weight:700}
+.pay-row.total .pay-num{font-weight:700}
+.pay-row.big{font-size:18px}
+.pay-row.big .pay-num{color:var(--espresso)}
+.pay-info{background:var(--surface);border-radius:9px;padding:10px 12px;margin:8px 0;font-size:12.5px;line-height:1.55;color:var(--text-primary)}
+.pay-day{display:flex;gap:12px;padding:10px 0;border-bottom:1px solid var(--cream-dark);font-size:14px;line-height:1.4}
+.pay-date{width:52px;flex-shrink:0}
+.pay-date b{display:block;font-weight:600;white-space:nowrap}
+.pay-date span{font-size:12.5px;color:var(--text-muted)}
+.pay-links{display:flex;flex-direction:column;margin-top:8px}
+.pay-links a{padding:9px 0;font-size:13.5px;font-weight:600;color:var(--matcha-dark)}
+@media (max-width:900px){
+  .pay-scroll{padding:12px}
+  .pay-head{padding:0 16px;height:48px}
+  .pay-grid{grid-template-columns:minmax(0,1fr)}
+  .pay-list{display:none}
+  .pay-pad{padding:16px}
+  .pay-picker{display:flex;gap:8px}
+  .pay-picker select{flex:1;min-width:0;height:46px;border:1px solid var(--border);border-radius:11px;background:white;padding:0 12px;font-weight:700;color:var(--text-primary);font-family:inherit}
+  .pay-picker button{width:46px;height:46px;flex-shrink:0;border:1px solid var(--border);border-radius:11px;background:white;font-size:24px;line-height:1;color:var(--espresso);cursor:pointer}
+  .pay-picker button:disabled{opacity:.35;cursor:default}
+}
+`
